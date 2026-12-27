@@ -144,6 +144,7 @@ export interface Attempt {
   scamalytics?: number;
   used_ip?: boolean;
   skip?: string;
+  note?: string;
   millis?: number;
 }
 

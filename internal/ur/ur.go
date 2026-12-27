@@ -587,7 +587,54 @@ func CreateProxyCtx(ctx context.Context, credsPath, providerClientID string, wai
 	if err := checkStatus(status, m); err != nil {
 		return nil, err
 	}
+	if isLimitReached(m) {
+		// The slot was not actually free yet: clear it again and retry once.
+		_, _ = CleanupProxies(credsPath)
+		if onWait != nil {
+			onWait(10 * time.Second)
+		}
+		if !sleepCtx(ctx, 10*time.Second) {
+			return nil, context.Canceled
+		}
+		m, status, err = apiCall("POST", "/network/auth-client", body, c.Token())
+		if err != nil {
+			return nil, err
+		}
+		if err := checkStatus(status, m); err != nil {
+			return nil, err
+		}
+	}
 	return m, nil
+}
+
+// isLimitReached reports whether auth-client refused because the account
+// already has an active proxy.
+func isLimitReached(m map[string]any) bool {
+	e, _ := m["error"].(map[string]any)
+	if e == nil {
+		return false
+	}
+	if b, _ := e["client_limit_exceeded"].(bool); b {
+		return true
+	}
+	if b, _ := e["upgrade_required"].(bool); b {
+		return true
+	}
+	return false
+}
+
+// errorMessage extracts a human message from an URnetwork error response.
+func errorMessage(m map[string]any) string {
+	e, _ := m["error"].(map[string]any)
+	if e != nil {
+		if s, _ := e["message"].(string); s != "" {
+			return s
+		}
+	}
+	if s, _ := m["error"].(string); s != "" {
+		return s
+	}
+	return ""
 }
 
 // WinnerFromResponse converts the auth-client reply into a Winner.
@@ -1213,6 +1260,7 @@ type Attempt struct {
 	Scam       *int   `json:"scamalytics,omitempty"`
 	UsedIP     bool   `json:"used_ip,omitempty"`
 	Skip       string `json:"skip,omitempty"`
+	Note       string `json:"note,omitempty"`
 	Millis     int    `json:"millis,omitempty"`
 }
 
@@ -1272,6 +1320,15 @@ func BindDetailedCtx(ctx context.Context, credsPath, country string, maxTries in
 				break
 			}
 			att.Verdict = "create_fail"
+			if err != nil {
+				att.Note = err.Error()
+			} else {
+				att.Note = errorMessage(resp)
+				if att.Note == "" {
+					att.Note = "auth-client refused"
+				}
+			}
+			att.Millis = int(time.Since(attemptStart).Milliseconds())
 			attempts = append(attempts, att)
 			continue
 		}
@@ -1367,7 +1424,15 @@ func BindDetailedCtx(ctx context.Context, credsPath, country string, maxTries in
 						best, top = n, k
 					}
 				}
-				parts = append(parts, fmt.Sprintf("%d failed a gate (%s %d)", fail, top, best))
+				parts = append(parts, fmt.Sprintf("%d failed (%s %d)", fail, top, best))
+				if top == "create_fail" {
+					for _, a := range attempts {
+						if a.Verdict == "create_fail" && a.Note != "" {
+							parts = append(parts, "first error: "+a.Note)
+							break
+						}
+					}
+				}
 			}
 			for k, n := range skips {
 				parts = append(parts, fmt.Sprintf("%d skipped (%s)", n, k))

@@ -105,3 +105,18 @@ func TestSleepCtx(t *testing.T) {
 		t.Fatal("sleepCtx did not return early on cancel")
 	}
 }
+
+func TestIsLimitReached(t *testing.T) {
+	if !isLimitReached(map[string]any{"error": map[string]any{"client_limit_exceeded": true}}) {
+		t.Fatal("client_limit_exceeded should count as limit reached")
+	}
+	if isLimitReached(map[string]any{"error": map[string]any{"message": "other"}}) {
+		t.Fatal("unrelated error should not count")
+	}
+	if isLimitReached(map[string]any{"client_id": "x"}) {
+		t.Fatal("success response should not count")
+	}
+	if got := errorMessage(map[string]any{"error": map[string]any{"message": "plan limit"}}); got != "plan limit" {
+		t.Fatalf("errorMessage=%q", got)
+	}
+}

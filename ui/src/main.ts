@@ -552,7 +552,7 @@ function attemptsTable(list: Attempt[]): string {
       <span class="attempt-idx">${i + 1}</span>
       <span class="attempt-dot attempt-dot--${a.skip ? 'skip' : esc(a.verdict)}"></span>
       <span class="attempt-ip">${esc(a.exit_ip || '-')}</span>
-      <span class="attempt-verdict">${esc(a.verdict)}${a.isp ? ' · ' + esc(a.isp) : ''}${a.ippure != null ? ' · ip ' + a.ippure : ''}${a.skip ? ` · <span class="attempt-skip">${esc(a.skip)}</span>` : ''}</span>
+      <span class="attempt-verdict">${esc(a.verdict)}${a.isp ? ' · ' + esc(a.isp) : ''}${a.ippure != null ? ' · ip ' + a.ippure : ''}${a.skip ? ` · <span class="attempt-skip">${esc(a.skip)}</span>` : ''}${a.note ? ` · <span class="attempt-note">${esc(a.note)}</span>` : ''}</span>
       ${a.tier ? `<span class="attempt-tier">${esc(a.tier)}</span>` : ''}
       ${a.millis ? `<span class="attempt-ms">${Math.round(a.millis / 1000)}s</span>` : ''}
     </div>`).join('')}</div>`;

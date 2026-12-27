@@ -299,11 +299,7 @@ func (a *App) Bind(credsFile, country string) *ur.BindResult {
 }
 
 // BindWithAttempts runs a bind and returns every attempt for the rescan drawer.
-func (a *App) BindWithAttempts(credsFile, country string, tries ...int) *BindResponse {
-	maxTries := 0
-	if len(tries) > 0 {
-		maxTries = tries[0]
-	}
+func (a *App) BindWithAttempts(credsFile, country string, maxTries int) *BindResponse {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.bindMu.Lock()
 	if a.bindCancel == nil {

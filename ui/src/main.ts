@@ -3,7 +3,7 @@ import { icon } from './icons';
 import { api, esc, toast, copyText, h } from './api';
 import type {
   AccountRow, Attempt, AutoPatrolState, BindResponse, ConnectNode, ConnectStatus, CountryInfo,
-  DeployResultUI, ExportFormat, HistoryEntry, PoolStats, Relay, TokenInfo, Winner,
+  DeployResultUI, ExportFormat, HistoryEntry, PoolStats, Relay, RescanProgress, TokenInfo, Winner,
 } from './types';
 
 // ---------- state ----------
@@ -554,6 +554,7 @@ function attemptsTable(list: Attempt[]): string {
       <span class="attempt-ip">${esc(a.exit_ip || '-')}</span>
       <span class="attempt-verdict">${esc(a.verdict)}${a.isp ? ' · ' + esc(a.isp) : ''}${a.ippure != null ? ' · ip ' + a.ippure : ''}${a.skip ? ` · <span class="attempt-skip">${esc(a.skip)}</span>` : ''}</span>
       ${a.tier ? `<span class="attempt-tier">${esc(a.tier)}</span>` : ''}
+      ${a.millis ? `<span class="attempt-ms">${Math.round(a.millis / 1000)}s</span>` : ''}
     </div>`).join('')}</div>`;
 }
 
@@ -605,21 +606,61 @@ function openRescan(file: string): void {
       <p class="note">Pins a new provider, runs the egress check and the four gates. The old exit is released first (URnetwork free tier allows one active exit per account).</p>
       <div class="cols-3">
         <div class="field"><label>Country</label><input id="rescanCountry" type="text" value="${esc(country)}"></div>
-        <div class="field" style="grid-column: span 2"><label>Pool preview</label><div id="rescanPool" class="hint">Reading pool…</div></div>
+        <div class="field"><label>Tries</label><input id="rescanTries" type="number" min="1" max="60" value="15"></div>
+        <div class="field"><label>Pool preview</label><div id="rescanPool" class="hint">Reading pool…</div></div>
       </div>
       <div class="page-actions">
         <button class="btn" id="btnRescanPreview" type="button">${icon('globe', 14)} Check pool</button>
         <button class="btn btn--go" id="btnRescanGo" type="button">${icon('zap', 14)} Rescan now</button>
+        <button class="btn btn--danger" id="btnRescanCancel" type="button" hidden>${icon('x', 14)} Cancel</button>
       </div>
+      <div id="rescanProgress" style="margin-top:12px"></div>
       <div id="rescanResult" style="margin-top:14px"></div>
     </div>
   </div>`);
   document.body.appendChild(m);
-  m.addEventListener('click', (e) => { if (e.target === m) m.remove(); });
-  m.querySelector('[data-close]')!.addEventListener('click', () => m.remove());
   const countryInput = m.querySelector('#rescanCountry') as HTMLInputElement;
   const poolEl = m.querySelector('#rescanPool') as HTMLElement;
   const resultEl = m.querySelector('#rescanResult') as HTMLElement;
+  const progEl = m.querySelector('#rescanProgress') as HTMLElement;
+  const cancelBtn = m.querySelector('#btnRescanCancel') as HTMLButtonElement;
+  let watching = true;
+  const tally: Record<string, number> = {};
+  const rt = (window as unknown as { runtime?: { EventsOn?: (name: string, cb: (...a: unknown[]) => void) => (() => void) | void } }).runtime;
+  const offProgress = rt?.EventsOn?.('rescan:progress', (data) => {
+    if (!watching) return;
+    const p = data as RescanProgress;
+    if (!p || p.file !== file) return;
+    if (p.step === 'done') {
+      const key = p.verdict || 'done';
+      tally[key] = (tally[key] || 0) + 1;
+    }
+    const head = p.total > 0 ? `${p.index}/${p.total}` : '';
+    const secs = Math.round((p.elapsed_ms || 0) / 1000);
+    const detail = p.step === 'done'
+      ? `${p.verdict || 'done'}${p.exit_ip ? ' · ' + p.exit_ip : ''}`
+      : p.text || p.step;
+    const counts = Object.entries(tally).map(([k, n]) => `${k} ${n}`).join(' · ');
+    progEl.innerHTML = `<p class="busyline" style="margin:0"><i></i><span class="mono">${esc(head)}</span> ${esc(detail)}${p.city ? ' · ' + esc(p.city) : ''} <span class="dim" id="rescanElapsed">· ${secs}s</span></p>${counts ? `<div class="attempt-tally">${esc(counts)}</div>` : ''}`;
+  });
+  let runStart = 0;
+  const tick = setInterval(() => {
+    if (!watching || !runStart) return;
+    const el = document.getElementById('rescanElapsed');
+    if (el) el.textContent = `· ${Math.round((Date.now() - runStart) / 1000)}s`;
+  }, 1000);
+
+  function close() {
+    watching = false;
+    clearInterval(tick);
+    if (typeof offProgress === 'function') offProgress();
+    m.remove();
+  }
+  m.querySelector('[data-close]')!.addEventListener('click', close);
+  m.addEventListener('click', (e) => { if (e.target === m) close(); });
+  cancelBtn.addEventListener('click', async () => {
+    try { await api.cancelBind(file); } catch { /* ignore */ }
+  });
 
   async function preview(): Promise<void> {
     const cc = countryInput.value.trim().toUpperCase();
@@ -641,13 +682,18 @@ function openRescan(file: string): void {
     if (!cc) return;
     const goBtn = m.querySelector<HTMLButtonElement>('#btnRescanGo')!;
     setBusy(goBtn, true);
+    cancelBtn.hidden = false;
+    progEl.innerHTML = '';
+    runStart = Date.now();
     beginAction(`Pinning and screening ${cc} providers…`);
     resultEl.innerHTML = `<p class="busyline"><i></i>Pinning and screening ${esc(cc)} providers. This takes a few minutes.</p>`;
     drawerAttempts = [];
     drawerTab = 'log';
     drawerFile = file;
     try {
-      const res: BindResponse = await api.bindWithAttempts(file, cc);
+      const triesInput = m.querySelector('#rescanTries') as HTMLInputElement | null;
+      const tries = Math.max(1, Math.min(60, Number(triesInput?.value || 15)));
+      const res: BindResponse = await api.bindWithAttempts(file, cc, tries);
       drawerAttempts = res.attempts || [];
       if (res.ok && res.winner) {
         resultEl.innerHTML = `<p class="note note--ok">Pinned <strong>${esc(res.winner.exit_ip)}</strong> (${esc(res.winner.tier || 'no tier')}) after ${res.tried} tries.</p>${attemptsTable(drawerAttempts)}`;
@@ -662,6 +708,8 @@ function openRescan(file: string): void {
       resultEl.innerHTML = `<p class="note note--err">${esc(String(err))}</p>`;
       toast(String(err), 'err');
     }
+    cancelBtn.hidden = true;
+    runStart = 0;
     endAction();
     setBusy(goBtn, false);
   });

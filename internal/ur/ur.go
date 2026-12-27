@@ -3,6 +3,7 @@ package ur
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -540,17 +541,38 @@ func CleanupProxies(credsPath string) (int, error) {
 
 // CreateProxy pins an exit to the chosen provider.
 func CreateProxy(credsPath, providerClientID string, wait time.Duration) (map[string]any, error) {
+	return CreateProxyCtx(context.Background(), credsPath, providerClientID, wait, nil)
+}
+
+// CreateProxyCtx pins an exit to the chosen provider. The free tier keeps one
+// active exit per account, so an existing one is removed first and the slot
+// gets a short cooldown; a fresh account with no active exit skips the wait.
+func CreateProxyCtx(ctx context.Context, credsPath, providerClientID string, wait time.Duration, onWait func(d time.Duration)) (map[string]any, error) {
 	c, err := LoadCreds(credsPath)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := CleanupProxies(credsPath); err != nil {
+	had, err := ListProxies(credsPath)
+	if err != nil {
 		return nil, err
 	}
-	if wait == 0 {
-		wait = 13 * time.Second
+	if len(had) > 0 {
+		if _, err := CleanupProxies(credsPath); err != nil {
+			return nil, err
+		}
+		if wait == 0 {
+			wait = 13 * time.Second
+		}
+		if onWait != nil {
+			onWait(wait)
+		}
+		if !sleepCtx(ctx, wait) {
+			return nil, context.Canceled
+		}
 	}
-	time.Sleep(wait)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	body := map[string]any{"proxy_config": map[string]any{
 		"initial_device_state": map[string]any{
 			"location": map[string]any{
@@ -558,8 +580,11 @@ func CreateProxy(credsPath, providerClientID string, wait time.Duration) (map[st
 			},
 		},
 	}}
-	m, _, err := apiCall("POST", "/network/auth-client", body, c.Token())
+	m, status, err := apiCall("POST", "/network/auth-client", body, c.Token())
 	if err != nil {
+		return nil, err
+	}
+	if err := checkStatus(status, m); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -827,18 +852,65 @@ func EgressIP(w *Winner, timeout time.Duration) string {
 	return str(d["ip"])
 }
 
+// Progress is one step of a bind, emitted to the UI while it runs.
+type Progress struct {
+	Index   int    `json:"index"`
+	Total   int    `json:"total"`
+	Step    string `json:"step"` // cooling | egress | gates | done
+	Text    string `json:"text"`
+	City    string `json:"city,omitempty"`
+	ExitIP  string `json:"exit_ip,omitempty"`
+	Verdict string `json:"verdict,omitempty"`
+	Elapsed int    `json:"elapsed_ms,omitempty"`
+}
+
+// sleepCtx waits for d or until ctx is cancelled.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // EgressThree reads egress until three consecutive reads agree.
 func EgressThree(w *Winner, attempts int, timeout time.Duration) (string, []string) {
+	return EgressThreeCtx(context.Background(), w, attempts, timeout, nil)
+}
+
+// EgressThreeCtx is EgressThree with cancellation and progress.
+func EgressThreeCtx(ctx context.Context, w *Winner, attempts int, timeout time.Duration, onRead func(i, n int)) (string, []string) {
 	if attempts == 0 {
-		attempts = 5
+		attempts = 4
 	}
 	if timeout == 0 {
-		timeout = 30 * time.Second
+		timeout = 25 * time.Second
 	}
 	var reads []string
+	empty := 0
 	for i := 0; i < attempts; i++ {
+		if ctx.Err() != nil {
+			return "", reads
+		}
+		if onRead != nil {
+			onRead(i+1, attempts)
+		}
 		ip := EgressIP(w, timeout)
 		reads = append(reads, ip)
+		if ip == "" {
+			empty++
+			if empty >= 2 {
+				return "", reads // the exit is dead, no point testing again
+			}
+			if !sleepCtx(ctx, 1500*time.Millisecond) {
+				return "", reads
+			}
+			continue
+		}
+		empty = 0
 		good := []string{}
 		for _, r := range reads {
 			if r != "" {
@@ -862,7 +934,9 @@ func EgressThree(w *Winner, attempts int, timeout time.Duration) (string, []stri
 				return "", reads
 			}
 		}
-		time.Sleep(3 * time.Second)
+		if i+1 < attempts && !sleepCtx(ctx, 2*time.Second) {
+			return "", reads
+		}
 	}
 	return "", reads
 }
@@ -900,9 +974,27 @@ func GateIPPure(w *Winner) *GateResult {
 
 // ScreenCandidate runs the egress identity check and the four reputation gates.
 func ScreenCandidate(w *Winner) *Screen {
-	ip, reads := EgressThree(w, 0, 30*time.Second)
+	return ScreenCandidateCtx(context.Background(), w, nil)
+}
+
+// ScreenCandidateCtx is ScreenCandidate with cancellation and gate progress.
+func ScreenCandidateCtx(ctx context.Context, w *Winner, onStep func(step string)) *Screen {
+	if onStep != nil {
+		onStep("egress")
+	}
+	ip, reads := EgressThreeCtx(ctx, w, 0, 25*time.Second, func(i, n int) {
+		if onStep != nil {
+			onStep(fmt.Sprintf("egress %d/%d", i, n))
+		}
+	})
 	if ip == "" {
 		return &Screen{Verdict: "unstable_or_timeout", EgressTests: reads}
+	}
+	if ctx.Err() != nil {
+		return &Screen{Verdict: "cancelled", ExitIP: ip, EgressTests: reads}
+	}
+	if onStep != nil {
+		onStep("gates")
 	}
 	ipapi, _ := GateIPAPI(ip)
 	org := strings.ToLower(str(ipapi["org"]) + " " + str(ipapi["isp"]))
@@ -1121,10 +1213,26 @@ type Attempt struct {
 	Scam       *int   `json:"scamalytics,omitempty"`
 	UsedIP     bool   `json:"used_ip,omitempty"`
 	Skip       string `json:"skip,omitempty"`
+	Millis     int    `json:"millis,omitempty"`
 }
 
 // BindDetailed pins providers one by one and records every attempt for the UI.
 func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
+	return BindDetailedCtx(context.Background(), credsPath, country, 0, nil)
+}
+
+// BindDetailedCtx is BindDetailed with cancellation and progress reporting.
+// maxTries caps how many providers are screened (0 = 20).
+func BindDetailedCtx(ctx context.Context, credsPath, country string, maxTries int, onProgress func(Progress)) (*BindResult, []Attempt, error) {
+	if maxTries <= 0 {
+		maxTries = 20
+	}
+	emit := func(p Progress) {
+		if onProgress != nil {
+			onProgress(p)
+		}
+	}
+	start := time.Now()
 	reg := LoadRegistry()
 	usedProv := reg.UsedProviders()
 	usedIPs := reg.UsedIPs()
@@ -1133,23 +1241,48 @@ func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
 		return nil, nil, err
 	}
 	country = strings.ToUpper(country)
+	// only providers that would actually be tried count toward the total
+	candidates := make([]Provider, 0, len(cp.Providers))
+	for _, p := range cp.Providers {
+		if !usedProv[p.ClientID] {
+			candidates = append(candidates, p)
+		}
+	}
 	var attempts []Attempt
 	tried := 0
-	for _, p := range cp.Providers {
-		if usedProv[p.ClientID] {
-			continue
+	for _, p := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		if tried >= maxTries {
+			break
 		}
 		tried++
 		city := str(p.Location["city"])
 		att := Attempt{ProviderID: p.ClientID, City: city}
-		resp, err := CreateProxy(credsPath, p.ClientID, 13*1e9)
+		attemptStart := time.Now()
+		emit(Progress{Index: tried, Total: len(candidates), Step: "cooling", City: city,
+			Text: "pinning provider", Elapsed: int(time.Since(start).Milliseconds())})
+		resp, err := CreateProxyCtx(ctx, credsPath, p.ClientID, 0, func(d time.Duration) {
+			emit(Progress{Index: tried, Total: len(candidates), Step: "cooling", City: city,
+				Text: fmt.Sprintf("releasing the old exit, waiting %s", d), Elapsed: int(time.Since(start).Milliseconds())})
+		})
 		if err != nil || resp["error"] != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			att.Verdict = "create_fail"
 			attempts = append(attempts, att)
 			continue
 		}
 		w := WinnerFromResponse(resp, p.ClientID, country)
-		screen := ScreenCandidate(w)
+		screen := ScreenCandidateCtx(ctx, w, func(step string) {
+			emit(Progress{Index: tried, Total: len(candidates), Step: step, City: city,
+				Text: "checking " + step, Elapsed: int(time.Since(start).Milliseconds())})
+		})
+		if ctx.Err() != nil {
+			break
+		}
 		att.Verdict = screen.Verdict
 		att.ExitIP = screen.ExitIP
 		if screen.Tier != nil {
@@ -1171,7 +1304,10 @@ func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
 		if screen.Verdict == "pass" && !att.UsedIP && screen.IPPure != nil && screen.IPPure.FraudScore != nil && *screen.IPPure.FraudScore > 35 {
 			att.Skip = "IPPure > 35"
 		}
+		att.Millis = int(time.Since(attemptStart).Milliseconds())
 		attempts = append(attempts, att)
+		emit(Progress{Index: tried, Total: len(candidates), Step: "done", City: city, ExitIP: screen.ExitIP,
+			Verdict: screen.Verdict, Text: screen.Verdict, Elapsed: int(time.Since(start).Milliseconds())})
 		if screen.Verdict != "pass" || screen.ExitIP == "" || usedIPs[screen.ExitIP] {
 			continue
 		}
@@ -1197,10 +1333,14 @@ func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
 		AppendHistory(HistoryEntry{Account: strings.TrimPrefix(strings.TrimSuffix(filepath.Base(credsPath), ".json"), "creds-"), Kind: "bind", Status: "PASS", ExitIP: screen.ExitIP, Tier: tier})
 		return &BindResult{OK: true, Winner: w, Tried: tried}, attempts, nil
 	}
+	if ctx.Err() != nil {
+		return &BindResult{Error: "cancelled"}, attempts, nil
+	}
 	msg := fmt.Sprintf("no qualifying provider after %d tries", tried)
 	if tried > 0 {
 		fail := 0
 		skips := map[string]int{}
+		verdicts := map[string]int{}
 		gates := 0
 		for _, a := range attempts {
 			switch {
@@ -1210,12 +1350,24 @@ func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
 				gates++
 			default:
 				fail++
+				v := a.Verdict
+				if v == "" {
+					v = "no verdict"
+				}
+				verdicts[v]++
 			}
 		}
 		if len(skips) > 0 || gates > 0 || fail > 0 {
 			parts := []string{}
 			if fail > 0 {
-				parts = append(parts, fmt.Sprintf("%d failed a gate", fail))
+				top := ""
+				best := 0
+				for k, n := range verdicts {
+					if n > best {
+						best, top = n, k
+					}
+				}
+				parts = append(parts, fmt.Sprintf("%d failed a gate (%s %d)", fail, top, best))
 			}
 			for k, n := range skips {
 				parts = append(parts, fmt.Sprintf("%d skipped (%s)", n, k))
@@ -1224,6 +1376,9 @@ func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
 				parts = append(parts, fmt.Sprintf("%d passed gates", gates))
 			}
 			msg += ": " + strings.Join(parts, ", ")
+		}
+		if len(candidates) > tried {
+			msg += fmt.Sprintf(" · %d more available", len(candidates)-tried)
 		}
 	}
 	return &BindResult{Error: msg, Tried: tried}, attempts, nil

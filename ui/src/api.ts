@@ -23,8 +23,9 @@ export const api = {
   scanCountry: (credsFile: string, country: string, city = '') =>
     call<CountryProviders>('ScanCountry', credsFile, country, city),
   bind: (credsFile: string, country: string) => call<BindResult>('Bind', credsFile, country),
-  bindWithAttempts: (credsFile: string, country: string) =>
-    call<BindResponse>('BindWithAttempts', credsFile, country),
+  bindWithAttempts: (credsFile: string, country: string, tries = 0) =>
+    call<BindResponse>('BindWithAttempts', credsFile, country, tries),
+  cancelBind: (credsFile: string) => call<boolean>('CancelBind', credsFile),
   poolStats: (credsFile: string, country: string) => call<PoolStats>('PoolStats', credsFile, country),
   nextName: (token: string, accountId: string, prefix: string) =>
     call<string>('NextName', token, accountId, prefix),

@@ -1,8 +1,10 @@
 package ur
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTierRank(t *testing.T) {
@@ -89,5 +91,17 @@ func TestCheckStatus(t *testing.T) {
 	}
 	if err := checkStatus(502, map[string]any{"error": "boom"}); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("502 should carry the message, got %v", err)
+	}
+}
+
+func TestSleepCtx(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+	start := time.Now()
+	if sleepCtx(ctx, 5*time.Second) {
+		t.Fatal("sleepCtx should report a cancelled context")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("sleepCtx did not return early on cancel")
 	}
 }

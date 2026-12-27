@@ -10,6 +10,7 @@ import (
 	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -24,9 +25,14 @@ type App struct {
 	ctx     context.Context
 	connect *connect.Manager
 	ap      autoPatrol
+
+	bindMu     sync.Mutex
+	bindCancel map[string]context.CancelFunc
 }
 
-func NewApp() *App { return &App{connect: connect.NewManager()} }
+func NewApp() *App {
+	return &App{connect: connect.NewManager(), bindCancel: map[string]context.CancelFunc{}}
+}
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
@@ -293,8 +299,37 @@ func (a *App) Bind(credsFile, country string) *ur.BindResult {
 }
 
 // BindWithAttempts runs a bind and returns every attempt for the rescan drawer.
-func (a *App) BindWithAttempts(credsFile, country string) *BindResponse {
-	res, attempts, err := ur.BindDetailed(credsFile, country)
+func (a *App) BindWithAttempts(credsFile, country string, tries ...int) *BindResponse {
+	maxTries := 0
+	if len(tries) > 0 {
+		maxTries = tries[0]
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.bindMu.Lock()
+	if a.bindCancel == nil {
+		a.bindCancel = map[string]context.CancelFunc{}
+	}
+	if prev, ok := a.bindCancel[credsFile]; ok {
+		prev()
+	}
+	a.bindCancel[credsFile] = cancel
+	a.bindMu.Unlock()
+	defer func() {
+		a.bindMu.Lock()
+		delete(a.bindCancel, credsFile)
+		a.bindMu.Unlock()
+		cancel()
+	}()
+
+	res, attempts, err := ur.BindDetailedCtx(ctx, credsFile, country, maxTries, func(p ur.Progress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "rescan:progress", map[string]any{
+				"file": credsFile, "index": p.Index, "total": p.Total,
+				"step": p.Step, "text": p.Text, "city": p.City,
+				"exit_ip": p.ExitIP, "verdict": p.Verdict, "elapsed_ms": p.Elapsed,
+			})
+		}
+	})
 	if attempts == nil {
 		attempts = []ur.Attempt{}
 	}
@@ -308,6 +343,17 @@ func (a *App) BindWithAttempts(credsFile, country string) *BindResponse {
 	out.Error = res.Error
 	out.Tried = res.Tried
 	return out
+}
+
+// CancelBind stops a running rescan for one account.
+func (a *App) CancelBind(credsFile string) bool {
+	a.bindMu.Lock()
+	cancel, ok := a.bindCancel[credsFile]
+	a.bindMu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
 }
 
 // BindResponse is the detailed bind payload for the UI.

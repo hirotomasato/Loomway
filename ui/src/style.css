@@ -566,3 +566,7 @@ textarea { padding: 10px 11px; min-height: 140px; resize: vertical; line-height:
 
 .attempt-dot--skip { background: var(--warn); }
 .attempt-skip { color: var(--warn); }
+
+.attempt-ms { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); min-width: 34px; text-align: right; }
+
+.attempt-tally { font-family: var(--mono); font-size: 11px; color: var(--ink-3); margin-top: 6px; }

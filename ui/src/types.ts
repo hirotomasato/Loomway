@@ -144,6 +144,19 @@ export interface Attempt {
   scamalytics?: number;
   used_ip?: boolean;
   skip?: string;
+  millis?: number;
+}
+
+export interface RescanProgress {
+  file: string;
+  index: number;
+  total: number;
+  step: string;
+  text?: string;
+  city?: string;
+  exit_ip?: string;
+  verdict?: string;
+  elapsed_ms?: number;
 }
 
 export interface BindResponse {

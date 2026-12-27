@@ -9,7 +9,7 @@ projects_state.json
 
 # builds and deps
 node_modules/
-dist/
+ui/dist/
 build/bin/
 
 # generated bindings (wails generate / wails build / wails dev)

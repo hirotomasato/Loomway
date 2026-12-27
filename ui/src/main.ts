@@ -2,8 +2,9 @@ import './style.css';
 import { icon } from './icons';
 import { api, esc, toast, copyText, h } from './api';
 import type {
-  AccountRow, Attempt, AutoPatrolState, BindResponse, ConnectNode, ConnectStatus, CountryInfo,
-  DeployResultUI, ExportFormat, HistoryEntry, PoolStats, Relay, RescanProgress, TokenInfo, Winner,
+  AccountRow, Attempt, AutoPatrolState, BindResponse, Candidate, ConnectNode, ConnectStatus,
+  CountryInfo, DeployResultUI, ExportFormat, HistoryEntry, PoolStats, Relay, RescanProgress,
+  TokenInfo, Winner,
 } from './types';
 
 // ---------- state ----------
@@ -558,6 +559,60 @@ function attemptsTable(list: Attempt[]): string {
     </div>`).join('')}</div>`;
 }
 
+function candidatesTable(list: Candidate[], country: string): string {
+  if (!list.length) {
+    return ``;
+  }
+  const rows = list.map((c, i) => {
+    const score = c.ippure != null ? String(c.ippure) : '-';
+    const scam = c.scamalytics != null ? String(c.scamalytics) : '-';
+    const verdict = `${esc(c.verdict)}${c.skip ? ` · ${esc(c.skip)}` : ''}${c.note ? `<div class="small attempt-note">${esc(c.note)}</div>` : ''}`;
+    return `<tr>
+      <td class="mono">${i + 1}</td>
+      <td class="mono">${esc(c.exit_ip || '-')}</td>
+      <td>${esc(c.city || '-')}</td>
+      <td class="small">${esc(c.isp || '-')}${c.tier ? `<div class="attempt-tier">${esc(c.tier)}</div>` : ''}</td>
+      <td class="mono">${esc(score)}</td>
+      <td class="mono">${esc(scam)}</td>
+      <td class="small">${verdict}<div class="small dim">${c.millis ? Math.round(c.millis / 1000) + 's' : ''}</div></td>
+      <td><button class="btn btn--sm btn--go" data-use="${esc(c.provider_id)}" data-country="${esc(country)}">${icon('check', 12)} Use</button></td>
+    </tr>`;
+  }).join('');
+  return `<div class="table-wrap"><table class="table candidate-table">
+    <thead><tr><th>#</th><th>Exit IP</th><th>City</th><th>ISP / tier</th><th>IPPure</th><th>Scam</th><th>Verdict</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+function bindCandidateButtons(el: HTMLElement, file: string, country: string): void {
+  el.querySelectorAll<HTMLElement>('[data-use]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const pid = b.dataset.use!;
+      const cc = (b.dataset.country || country).toUpperCase();
+      el.querySelectorAll<HTMLButtonElement>('[data-use]').forEach((x) => (x.disabled = true));
+      setBusy(b, true);
+      beginAction('Pinning the selected provider…');
+      try {
+        const res = await api.useCandidate(file, pid, cc);
+        if (res.ok && res.winner) {
+          const verdict = res.attempts && res.attempts[0] ? res.attempts[0].verdict : '';
+          toast(`Pinned ${res.winner.exit_ip}${verdict && verdict !== 'pass' ? ' · ' + verdict : ''}`, 'ok');
+          banner(`Pinned ${res.winner.exit_ip} · ${res.winner.tier || 'no tier'}${verdict && verdict !== 'pass' ? ' · ' + verdict : ''} (${cc})`, 'ok');
+          await refreshAccounts();
+          document.querySelector('.overlay .modal [data-close]')?.dispatchEvent(new Event('click'));
+        } else {
+          toast(res.error || 'Could not pin this provider', 'err');
+          el.querySelectorAll<HTMLButtonElement>('[data-use]').forEach((x) => (x.disabled = false));
+        }
+      } catch (err) {
+        toast(String(err), 'err');
+        el.querySelectorAll<HTMLButtonElement>('[data-use]').forEach((x) => (x.disabled = false));
+      }
+      endAction();
+      setBusy(b, false);
+    });
+  });
+}
+
 function winnerCard(w: Winner): string {
   const s = (w.screen || {}) as Record<string, any>;
   const ipa = (s.ip_api || {}) as Record<string, unknown>;
@@ -612,9 +667,12 @@ function openRescan(file: string): void {
       <div class="page-actions">
         <button class="btn" id="btnRescanPreview" type="button">${icon('globe', 14)} Check pool</button>
         <button class="btn btn--go" id="btnRescanGo" type="button">${icon('zap', 14)} Rescan now</button>
+        <button class="btn" id="btnScanCandidates" type="button">${icon('search', 14)} Scan candidates</button>
+        <label class="check"><input type="checkbox" id="scanIncludeDC"> include datacenter</label>
         <button class="btn btn--danger" id="btnRescanCancel" type="button" hidden>${icon('x', 14)} Cancel</button>
       </div>
       <div id="rescanProgress" style="margin-top:12px"></div>
+      <div id="scanCandidates" style="margin-top:12px"></div>
       <div id="rescanResult" style="margin-top:14px"></div>
     </div>
   </div>`);
@@ -624,6 +682,9 @@ function openRescan(file: string): void {
   const resultEl = m.querySelector('#rescanResult') as HTMLElement;
   const progEl = m.querySelector('#rescanProgress') as HTMLElement;
   const cancelBtn = m.querySelector('#btnRescanCancel') as HTMLButtonElement;
+  const scanEl = m.querySelector('#scanCandidates') as HTMLElement;
+  const scanBtn = m.querySelector('#btnScanCandidates') as HTMLButtonElement;
+  const includeDC = m.querySelector('#scanIncludeDC') as HTMLInputElement;
   let watching = true;
   const tally: Record<string, number> = {};
   const rt = (window as unknown as { runtime?: { EventsOn?: (name: string, cb: (...a: unknown[]) => void) => (() => void) | void } }).runtime;
@@ -643,6 +704,15 @@ function openRescan(file: string): void {
     const counts = Object.entries(tally).map(([k, n]) => `${k} ${n}`).join(' · ');
     progEl.innerHTML = `<p class="busyline" style="margin:0"><i></i><span class="mono">${esc(head)}</span> ${esc(detail)}${p.city ? ' · ' + esc(p.city) : ''} <span class="dim" id="rescanElapsed">· ${secs}s</span></p>${counts ? `<div class="attempt-tally">${esc(counts)}</div>` : ''}`;
   });
+  const offScan = rt?.EventsOn?.('scan:progress', (data) => {
+    if (!watching) return;
+    const p = data as RescanProgress;
+    if (!p || p.file !== file) return;
+    const head = p.total > 0 ? `${p.index}/${p.total}` : '';
+    const secs = Math.round((p.elapsed_ms || 0) / 1000);
+    const detail = p.step === 'done' ? (p.verdict || 'done') : (p.text || p.step);
+    progEl.innerHTML = `<p class="busyline" style="margin:0"><i></i><span class="mono">${esc(head)}</span> ${esc(detail)}${p.city ? ' · ' + esc(p.city) : ''}${p.exit_ip ? ' · ' + esc(p.exit_ip) : ''} <span class="dim" id="rescanElapsed">· ${secs}s</span></p>`;
+  });
   let runStart = 0;
   const tick = setInterval(() => {
     if (!watching || !runStart) return;
@@ -654,6 +724,7 @@ function openRescan(file: string): void {
     watching = false;
     clearInterval(tick);
     if (typeof offProgress === 'function') offProgress();
+    if (typeof offScan === 'function') offScan();
     m.remove();
   }
   m.querySelector('[data-close]')!.addEventListener('click', close);
@@ -676,6 +747,47 @@ function openRescan(file: string): void {
   }
   m.querySelector('#btnRescanPreview')!.addEventListener('click', () => void preview());
   void preview();
+
+  scanBtn.addEventListener('click', async () => {
+    const cc = countryInput.value.trim().toUpperCase();
+    if (!cc) return;
+    const triesInput = m.querySelector('#rescanTries') as HTMLInputElement | null;
+    const tries = Math.max(1, Math.min(60, Number(triesInput?.value || 10)));
+    setBusy(scanBtn, true);
+    cancelBtn.hidden = false;
+    progEl.innerHTML = '';
+    scanEl.innerHTML = '';
+    runStart = Date.now();
+    beginAction(`Scanning ${tries} candidates in ${cc}…`);
+    try {
+      const res = await api.scanCandidates(file, cc, tries, includeDC.checked);
+      runStart = 0;
+      cancelBtn.hidden = true;
+      endAction();
+      setBusy(scanBtn, false);
+      if (res.error) {
+        scanEl.innerHTML = `<p class="note note--err">${esc(res.error)}</p>`;
+      } else {
+        scanEl.innerHTML = candidatesTable(res.candidates || [], cc);
+        if (!(res.candidates || []).length) {
+          if ((res.filtered || 0) > 0) {
+            scanEl.innerHTML = `<p class="note note--warn">${res.filtered} candidate${res.filtered === 1 ? '' : 's'} were datacenter or below the threshold and are hidden. Tick <b>include datacenter</b> to list them.</p>`;
+          } else {
+            scanEl.innerHTML = `<p class="note note--warn">No candidates came back. The pool may be empty or every provider was refused.</p>`;
+          }
+        }
+        bindCandidateButtons(scanEl, file, cc);
+        if (res.hosted) {
+          scanEl.insertAdjacentHTML('afterbegin', `<p class="note note--warn">URnetwork refused the proxies: hosted providers need a paid plan on this account. Pick another country or an ordinary provider.</p>`);
+        }
+      }
+    } catch (err) {
+      endAction();
+      setBusy(scanBtn, false);
+      cancelBtn.hidden = true;
+      scanEl.innerHTML = `<p class="note note--err">${esc(String(err))}</p>`;
+    }
+  });
 
   m.querySelector('#btnRescanGo')!.addEventListener('click', async () => {
     const cc = countryInput.value.trim().toUpperCase();

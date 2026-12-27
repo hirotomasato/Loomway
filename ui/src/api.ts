@@ -2,7 +2,7 @@
 import type {
   AccountRow, AddKeysResult, AutoPatrolState, BindResult, BindResponse, ConnectNode, ConnectRequest,
   ConnectStatus, CountryInfo, CountryProviders, DeployOptions, DeployResultUI, ExportFormat,
-  HistoryEntry, PatrolResult, PoolStats, Relay, TokenInfo, ValidateResult, Winner,
+  HistoryEntry, PatrolResult, PoolStats, Relay, ScanResponse, TokenInfo, ValidateResult, Winner,
 } from './types';
 
 type WailsApp = Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -25,6 +25,10 @@ export const api = {
   bind: (credsFile: string, country: string) => call<BindResult>('Bind', credsFile, country),
   bindWithAttempts: (credsFile: string, country: string, tries = 0) =>
     call<BindResponse>('BindWithAttempts', credsFile, country, tries),
+  scanCandidates: (credsFile: string, country: string, tries = 10, includeDatacenter = false) =>
+    call<ScanResponse>('ScanCandidates', credsFile, country, tries, includeDatacenter),
+  useCandidate: (credsFile: string, providerId: string, country: string) =>
+    call<BindResponse>('UseCandidate', credsFile, providerId, country),
   cancelBind: (credsFile: string) => call<boolean>('CancelBind', credsFile),
   poolStats: (credsFile: string, country: string) => call<PoolStats>('PoolStats', credsFile, country),
   nextName: (token: string, accountId: string, prefix: string) =>

@@ -1507,3 +1507,183 @@ func ReadHistory(n int) []HistoryEntry {
 	}
 	return out
 }
+
+// ---------- manual scan: screen candidates, let the user pick ----------
+
+// Candidate is one screened provider offered for manual selection.
+type Candidate struct {
+	ProviderID string `json:"provider_id"`
+	City       string `json:"city,omitempty"`
+	ExitIP     string `json:"exit_ip,omitempty"`
+	ISP        string `json:"isp,omitempty"`
+	Tier       string `json:"tier,omitempty"`
+	IPPure     *int   `json:"ippure,omitempty"`
+	Scam       *int   `json:"scamalytics,omitempty"`
+	Verdict    string `json:"verdict"`
+	Skip       string `json:"skip,omitempty"`
+	Note       string `json:"note,omitempty"`
+	Millis     int    `json:"millis,omitempty"`
+}
+
+// ScanCandidates screens up to maxTries providers and returns them without
+// pinning one. The proxy slot is released after each candidate, so the account
+// ends with no active exit. With includeDatacenter set, every screened
+// candidate is returned (datacenter included); otherwise only passable ones.
+func ScanCandidates(ctx context.Context, credsPath, country string, maxTries int, includeDatacenter bool, onProgress func(Progress)) ([]Candidate, int, error) {
+	filtered := 0
+	if maxTries <= 0 {
+		maxTries = 10
+	}
+	cp, err := Enumerate(credsPath, country, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	country = strings.ToUpper(country)
+	reg := LoadRegistry()
+	usedProv := reg.UsedProviders()
+	usedIPs := reg.UsedIPs()
+	candidates := make([]Provider, 0, len(cp.Providers))
+	for _, p := range cp.Providers {
+		if !usedProv[p.ClientID] {
+			candidates = append(candidates, p)
+		}
+	}
+	if maxTries > len(candidates) {
+		maxTries = len(candidates)
+	}
+	out := make([]Candidate, 0, maxTries)
+	for i, p := range candidates {
+		if ctx.Err() != nil || i >= maxTries {
+			break
+		}
+		tried := i + 1
+		city := str(p.Location["city"])
+		start := time.Now()
+		emit := func(step, text string, exitIP, verdict string) {
+			if onProgress != nil {
+				onProgress(Progress{Index: tried, Total: maxTries, Step: step, Text: text, City: city,
+					ExitIP: exitIP, Verdict: verdict, Elapsed: int(time.Since(start).Milliseconds())})
+			}
+		}
+		emit("cooling", "pinning provider", "", "")
+		resp, err := CreateProxyCtx(ctx, credsPath, p.ClientID, 0, func(d time.Duration) {
+			emit("cooling", fmt.Sprintf("releasing the old exit, waiting %s", d), "", "")
+		})
+		if err != nil || resp["error"] != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			cand := Candidate{ProviderID: p.ClientID, City: city, Verdict: "create_fail"}
+			if err != nil {
+				cand.Note = err.Error()
+			} else {
+				cand.Note = errorMessage(resp)
+				if cand.Note == "" {
+					cand.Note = "auth-client refused"
+				}
+			}
+			cand.Millis = int(time.Since(start).Milliseconds())
+			if includeDatacenter {
+				out = append(out, cand)
+			}
+			emit("done", cand.Note, "", "create_fail")
+			_ = cp
+			continue
+		}
+		w := WinnerFromResponse(resp, p.ClientID, country)
+		screen := ScreenCandidateCtx(ctx, w, func(step string) { emit(step, "checking "+step, "", "") })
+		if ctx.Err() != nil {
+			break
+		}
+		cand := Candidate{ProviderID: p.ClientID, City: city, Verdict: screen.Verdict, ExitIP: screen.ExitIP}
+		if screen.Tier != nil {
+			cand.Tier = *screen.Tier
+		}
+		if screen.IPPure != nil && screen.IPPure.FraudScore != nil {
+			cand.IPPure = screen.IPPure.FraudScore
+		}
+		if screen.Scamalytics != nil && screen.Scamalytics.FraudScore != nil {
+			cand.Scam = screen.Scamalytics.FraudScore
+		}
+		if screen.IPAPI != nil {
+			cand.ISP = str(screen.IPAPI["isp"])
+		}
+		if screen.ExitIP != "" && usedIPs[screen.ExitIP] {
+			cand.Skip = "exit IP already in use"
+		}
+		if screen.Verdict == "pass" && cand.Skip == "" && screen.IPPure != nil && screen.IPPure.FraudScore != nil && *screen.IPPure.FraudScore > 35 {
+			cand.Skip = "IPPure > 35"
+		}
+		cand.Millis = int(time.Since(start).Milliseconds())
+		keep := includeDatacenter || (cand.Verdict == "pass" && cand.Skip == "")
+		if keep {
+			out = append(out, cand)
+		} else {
+			filtered++
+		}
+		emit("done", cand.Verdict, cand.ExitIP, cand.Verdict)
+		// free the slot for the next candidate (and leave no active exit behind)
+		_, _ = CleanupProxies(credsPath)
+	}
+	return out, filtered, nil
+}
+
+// UseCandidate pins one provider from a scan and runs it through the gates once
+// more, then saves it as the account's winner.
+func UseCandidate(ctx context.Context, credsPath, providerID, country string) (*BindResult, *Attempt, error) {
+	if providerID == "" {
+		return nil, nil, fmt.Errorf("provider id is required")
+	}
+	start := time.Now()
+	resp, err := CreateProxyCtx(ctx, credsPath, providerID, 0, nil)
+	if err != nil {
+		return &BindResult{Error: err.Error()}, &Attempt{Verdict: "create_fail", Note: err.Error()}, nil
+	}
+	if resp["error"] != nil {
+		msg := errorMessage(resp)
+		if msg == "" {
+			msg = "auth-client refused"
+		}
+		return &BindResult{Error: msg}, &Attempt{Verdict: "create_fail", Note: msg, Millis: int(time.Since(start).Milliseconds())}, nil
+	}
+	w := WinnerFromResponse(resp, providerID, strings.ToUpper(country))
+	screen := ScreenCandidateCtx(ctx, w, nil)
+	att := &Attempt{ProviderID: providerID, Verdict: screen.Verdict, ExitIP: screen.ExitIP, Millis: int(time.Since(start).Milliseconds())}
+	if screen.Tier != nil {
+		att.Tier = *screen.Tier
+	}
+	if screen.IPPure != nil && screen.IPPure.FraudScore != nil {
+		att.IPPure = screen.IPPure.FraudScore
+	}
+	if screen.Scamalytics != nil && screen.Scamalytics.FraudScore != nil {
+		att.Scam = screen.Scamalytics.FraudScore
+	}
+	if screen.IPAPI != nil {
+		att.ISP = str(screen.IPAPI["isp"])
+	}
+	if screen.ExitIP == "" {
+		// no usable egress: release the slot again and refuse
+		_, _ = CleanupProxies(credsPath)
+		return &BindResult{Error: "no egress from this provider: " + screen.Verdict, Tried: 1}, att, nil
+	}
+	// Manual pick: the user chose this provider, so a datacenter/dirty verdict is
+	// still saved. The attempt carries the verdict so the UI can show it.
+	w.ExitIP = screen.ExitIP
+	w.Screen = screen
+	w.Tier = screen.Tier
+	w.TierRank = screen.TierRank
+	c, err := LoadCreds(credsPath)
+	if err == nil {
+		c.Winner = w
+		_ = SaveCreds(credsPath, c)
+	}
+	reg := LoadRegistry()
+	reg.MarkUsed(strings.TrimSuffix(filepath.Base(credsPath), ".json"), providerID, strings.ToUpper(country), screen.ExitIP)
+	_ = SaveRegistry(reg)
+	tier := ""
+	if screen.Tier != nil {
+		tier = *screen.Tier
+	}
+	AppendHistory(HistoryEntry{Account: strings.TrimPrefix(strings.TrimSuffix(filepath.Base(credsPath), ".json"), "creds-"), Kind: "bind", Status: "PASS", ExitIP: screen.ExitIP, Tier: tier})
+	return &BindResult{OK: true, Winner: w, Tried: 1}, att, nil
+}

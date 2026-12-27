@@ -148,6 +148,28 @@ export interface Attempt {
   millis?: number;
 }
 
+export interface Candidate {
+  provider_id: string;
+  city?: string;
+  exit_ip?: string;
+  isp?: string;
+  tier?: string;
+  ippure?: number;
+  scamalytics?: number;
+  verdict: string;
+  skip?: string;
+  note?: string;
+  millis?: number;
+}
+
+export interface ScanResponse {
+  candidates: Candidate[];
+  tried: number;
+  filtered?: number;
+  error?: string;
+  hosted?: boolean;
+}
+
 export interface RescanProgress {
   file: string;
   index: number;

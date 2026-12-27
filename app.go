@@ -768,3 +768,81 @@ func (a *App) OpenDataDir() string {
 	}
 	return ""
 }
+
+// ScanResponse is the payload of a manual candidate scan.
+type ScanResponse struct {
+	Candidates []ur.Candidate `json:"candidates"`
+	Tried      int            `json:"tried"`
+	Filtered   int            `json:"filtered,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Hosted     bool           `json:"hosted,omitempty"`
+}
+
+// ScanCandidates screens providers and returns them for manual selection.
+// The account is left with no active exit.
+func (a *App) ScanCandidates(credsFile, country string, maxTries int, includeDatacenter bool) *ScanResponse {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.bindMu.Lock()
+	if a.bindCancel == nil {
+		a.bindCancel = map[string]context.CancelFunc{}
+	}
+	if prev, ok := a.bindCancel[credsFile]; ok {
+		prev()
+	}
+	a.bindCancel[credsFile] = cancel
+	a.bindMu.Unlock()
+	defer func() {
+		a.bindMu.Lock()
+		delete(a.bindCancel, credsFile)
+		a.bindMu.Unlock()
+		cancel()
+	}()
+
+	cands, filtered, err := ur.ScanCandidates(ctx, credsFile, country, maxTries, includeDatacenter, func(p ur.Progress) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "scan:progress", map[string]any{
+				"file": credsFile, "index": p.Index, "total": p.Total,
+				"step": p.Step, "text": p.Text, "city": p.City,
+				"exit_ip": p.ExitIP, "verdict": p.Verdict, "elapsed_ms": p.Elapsed,
+			})
+		}
+	})
+	out := &ScanResponse{Candidates: cands, Filtered: filtered}
+	if out.Candidates == nil {
+		out.Candidates = []ur.Candidate{}
+	}
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	for i := range out.Candidates {
+		if out.Candidates[i].Note != "" {
+			if strings.Contains(strings.ToLower(out.Candidates[i].Note), "hosted") {
+				out.Hosted = true
+			}
+		}
+	}
+	out.Tried = len(out.Candidates)
+	return out
+}
+
+// UseCandidate pins one scanned candidate and screens it again.
+func (a *App) UseCandidate(credsFile, providerID, country string) *BindResponse {
+	res, att, err := ur.UseCandidate(context.Background(), credsFile, providerID, country)
+	out := &BindResponse{}
+	if att != nil {
+		out.Attempts = []ur.Attempt{*att}
+	}
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	if res == nil {
+		return out
+	}
+	out.OK = res.OK
+	out.Winner = res.Winner
+	out.Error = res.Error
+	out.Tried = res.Tried
+	return out
+}

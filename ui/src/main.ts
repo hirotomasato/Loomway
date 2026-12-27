@@ -1065,7 +1065,9 @@ function settingsView(): string {
   return `
     <div class="page-head"><div><h2>Settings</h2><p>Local paths and about.</p></div></div>
     <div class="card">
-      <div class="card-title">${icon('info', 15)} Data</div>
+      <div class="card-title">${icon('info', 15)} Data
+        <button class="btn btn--sm" id="btnOpenData" style="margin-left:auto">${icon('external', 13)} Open folder</button>
+      </div>
       <div class="ledger">
         <div class="ledger-row"><span class="ledger-k">Creds dir</span><span class="ledger-v">${esc(dirs?.creds || '~/.ur/creds-*.json')}</span></div>
         <div class="ledger-row"><span class="ledger-k">Registry</span><span class="ledger-v">${esc(dirs?.registry || '~/.loomway/used.json')}</span></div>
@@ -1079,7 +1081,14 @@ function settingsView(): string {
     </div>`;
 }
 
-function bindSettings(): void { /* nothing yet */ }
+function bindSettings(): void {
+  root.querySelector('#btnOpenData')?.addEventListener('click', async () => {
+    try {
+      const err = await api.openDataDir();
+      if (err) toast(err, 'err');
+    } catch (e) { toast(String(e), 'err'); }
+  });
+}
 
 async function loadDataDirs(): Promise<void> {
   try {
@@ -1195,7 +1204,8 @@ function connectView(): string {
          <div class="pool-cell"><div class="k">Download</div><div class="v">${esc(fmtBytes(st.download_bytes))}<div class="small dim">${esc(fmtBytes(st.down_rate))}/s</div></div></div>
          <div class="pool-cell"><div class="k">Health</div><div class="v ${st.healthy ? 'v--good' : 'v--bad'}">${st.healthy ? 'ok' : 'down'}</div></div>
          <div class="pool-cell"><div class="k">Reconnects</div><div class="v">${st.reconnects || 0}</div></div>
-       </div>`
+       </div>
+       <div class="page-actions" style="margin-top:8px"><button class="btn btn--sm" id="btnResetStats">${icon('refresh', 13)} Reset counters</button></div>`
     : '';
   const statusCard = st.connected
     ? `<div class="note note--ok" style="display:flex;align-items:center;gap:10px">
@@ -1287,6 +1297,16 @@ function bindConnect(): void {
     render();
   });
   root.querySelector('#btnCopyMixed')?.addEventListener('click', () => { if (conn.status.mixed_addr) void copyText('http://' + conn.status.mixed_addr); });
+  root.querySelector('#btnResetStats')?.addEventListener('click', async () => {
+    const btn = root.querySelector<HTMLButtonElement>('#btnResetStats');
+    setBusy(btn, true);
+    try {
+      conn.status = await api.resetConnectStats();
+      toast('Counters reset', 'ok');
+    } catch (err) { toast(String(err), 'err'); }
+    setBusy(btn, false);
+    render();
+  });
   root.querySelector('#btnAutoReconnect')?.addEventListener('click', async () => {
     const btn = root.querySelector<HTMLButtonElement>('#btnAutoReconnect');
     setBusy(btn, true);

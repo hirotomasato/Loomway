@@ -403,6 +403,20 @@ func (m *Manager) Disconnect() Status {
 	return m.status
 }
 
+// ResetStats zeroes the traffic counters of the current session.
+func (m *Manager) ResetStats() {
+	m.up.Store(0)
+	m.down.Store(0)
+	m.lastUp.Store(0)
+	m.lastDn.Store(0)
+	m.mu.Lock()
+	m.status.UploadBytes = 0
+	m.status.DownloadBytes = 0
+	m.status.UpRate = 0
+	m.status.DownRate = 0
+	m.mu.Unlock()
+}
+
 // Status returns the current state (uptime, counters and rates on the fly).
 func (m *Manager) Status() Status {
 	m.mu.Lock()
@@ -522,6 +536,13 @@ func (m *Manager) stopHealthCheck() {
 }
 
 // probe checks the tunnel by fetching a tiny URL through it.
+// probeEndpoints are tried in order; any HTTP success through the tunnel counts.
+var probeEndpoints = []string{
+	"http://cp.cloudflare.com/generate_204",
+	"https://api.ipify.org?format=json",
+	"https://1.1.1.1/cdn-cgi/trace",
+}
+
 func (m *Manager) probe() bool {
 	m.mu.Lock()
 	if !m.status.Connected {
@@ -539,12 +560,17 @@ func (m *Manager) probe() bool {
 		}
 	}
 	c := &http.Client{Timeout: 8 * time.Second, Transport: tr}
-	resp, err := c.Get("http://cp.cloudflare.com/generate_204")
-	if err != nil {
-		return false
+	for _, endpoint := range probeEndpoints {
+		resp, err := c.Get(endpoint)
+		if err != nil {
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+			return true
+		}
 	}
-	_ = resp.Body.Close()
-	return resp.StatusCode == 204 || resp.StatusCode == 200
+	return false
 }
 
 // probeUnlocked probes the currently connected tunnel while m.mu is held.

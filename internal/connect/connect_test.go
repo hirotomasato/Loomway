@@ -98,3 +98,14 @@ func TestBuildConfigDNSModes(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeEndpoints(t *testing.T) {
+	if len(probeEndpoints) < 2 {
+		t.Fatal("need more than one probe endpoint")
+	}
+	for _, e := range probeEndpoints {
+		if e == "" || (e[0] != 'h') {
+			t.Fatalf("bad endpoint %q", e)
+		}
+	}
+}

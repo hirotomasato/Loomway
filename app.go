@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 
@@ -698,4 +700,29 @@ type DataDirs struct {
 // DataDirs reports the paths Loomway reads and writes.
 func (a *App) DataDirs() DataDirs {
 	return DataDirs{Creds: credsDir(), Registry: ur.RegistryPath(), History: ur.HistoryPath()}
+}
+
+// ResetConnectStats zeroes the current session's traffic counters.
+func (a *App) ResetConnectStats() connect.Status {
+	a.connect.ResetStats()
+	return a.connect.Status()
+}
+
+// OpenDataDir opens the creds directory in the system file manager.
+func (a *App) OpenDataDir() string {
+	dir := credsDir()
+	_ = os.MkdirAll(dir, 0o700)
+	var cmd *exec.Cmd
+	switch goruntime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", dir)
+	case "darwin":
+		cmd = exec.Command("open", dir)
+	default:
+		cmd = exec.Command("xdg-open", dir)
+	}
+	if err := cmd.Start(); err != nil {
+		return err.Error()
+	}
+	return ""
 }

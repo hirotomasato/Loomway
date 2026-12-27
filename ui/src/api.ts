@@ -45,6 +45,8 @@ export const api = {
   autoPatrolStatus: () => call<AutoPatrolState>('AutoPatrolStatus'),
   history: (limit = 100) => call<HistoryEntry[]>('History', limit),
   dataDirs: () => call<{ creds?: string; registry?: string; history?: string }>('DataDirs'),
+  resetConnectStats: () => call<ConnectStatus>('ResetConnectStats'),
+  openDataDir: () => call<string>('OpenDataDir'),
 };
 
 // ---------- small DOM helpers ----------

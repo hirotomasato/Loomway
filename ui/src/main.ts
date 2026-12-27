@@ -230,6 +230,7 @@ function accountsView(): string {
       </div>
       <div class="page-actions">
         <button class="btn" data-act="refresh">${icon('refresh', 15)} Refresh</button>
+        <button class="btn" data-act="import-bundle">${icon('upload', 15)} Import bundle</button>
         <button class="btn btn--go" data-act="add-keys">${icon('plus', 15)} Add keys</button>
       </div>
     </div>
@@ -283,6 +284,7 @@ function bindAccounts(): void {
     setBusy(root.querySelector<HTMLElement>('[data-act="refresh"]'), false);
   });
   root.querySelector<HTMLElement>('[data-act="add-keys"]')?.addEventListener('click', openAddKeys);
+  root.querySelector<HTMLElement>('[data-act="import-bundle"]')?.addEventListener('click', openImportBundle);
   root.querySelectorAll<HTMLElement>('[data-account]').forEach((tr) => {
     tr.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
@@ -1236,8 +1238,19 @@ function settingsView(): string {
       <p class="hint" style="margin-top:10px">One creds file per account. Keys stay on this machine.</p>
     </div>
     <div class="card" style="margin-top:14px">
+      <div class="card-title">${icon('download', 15)} Backup
+        <button class="btn btn--sm btn--go" id="btnExportBundle" style="margin-left:auto">${icon('download', 13)} Export bundle</button>
+      </div>
+      <p class="hint">A zip with every creds file, optional projects_state.json and cf_tokens.json. Written to the exports folder.</p>
+      <div class="page-actions" style="margin-top:8px">
+        <label class="check"><input type="checkbox" id="exportState" checked> include relays state</label>
+        <label class="check"><input type="checkbox" id="exportTokens" checked> include Cloudflare tokens</label>
+      </div>
+      <div id="exportResult" style="margin-top:8px"></div>
+    </div>
+    <div class="card" style="margin-top:14px">
       <div class="card-title">${icon('shield', 15)} Security</div>
-      <p class="hint">URnetwork keys stay in the creds file (mode 600). The Cloudflare token is kept in memory for this window only and is never written to disk.</p>
+      <p class="hint">URnetwork keys and relay state stay in files under your home folder (mode 600 on Unix). Cloudflare tokens are only saved when you import or export a bundle, in ~/.ur/cf_tokens.json.</p>
     </div>`;
 }
 
@@ -1247,6 +1260,77 @@ function bindSettings(): void {
       const err = await api.openDataDir();
       if (err) toast(err, 'err');
     } catch (e) { toast(String(e), 'err'); }
+  });
+  root.querySelector('#btnExportBundle')?.addEventListener('click', async () => {
+    const btn = root.querySelector('#btnExportBundle') as HTMLButtonElement;
+    const out = root.querySelector('#exportResult') as HTMLElement;
+    const st = (root.querySelector('#exportState') as HTMLInputElement)?.checked ?? true;
+    const tk = (root.querySelector('#exportTokens') as HTMLInputElement)?.checked ?? true;
+    setBusy(btn, true);
+    out.innerHTML = `<p class="busyline"><i></i>Writing bundle…</p>`;
+    try {
+      const res = await api.exportCreds(st, tk);
+      if (res.error) {
+        out.innerHTML = `<p class="note note--err">${esc(res.error)}</p>`;
+      } else {
+        out.innerHTML = `<p class="note note--ok">${res.files} files written<div class="small mono">${esc(res.path || '')}</div></p>
+          <div class="page-actions" style="margin-top:6px"><button class="btn btn--sm" id="btnOpenExport">${icon('external', 13)} Open folder</button></div>`;
+        out.querySelector('#btnOpenExport')?.addEventListener('click', () => {
+          void api.openPath((res.path || '').replace(/[\\/][^\\/]+$/, ''));
+        });
+        toast(`Bundle written (${res.files} files)`, 'ok');
+      }
+    } catch (e) {
+      out.innerHTML = `<p class="note note--err">${esc(String(e))}</p>`;
+    }
+    setBusy(btn, false);
+  });
+}
+
+// ---------- import bundle modal ----------
+
+function openImportBundle(): void {
+  const m = h(`<div class="overlay">
+    <div class="modal">
+      <div class="modal-head"><h3>${icon('upload', 16)} Import bundle</h3>
+        <button class="btn btn--icon btn--ghost" data-close>${icon('x', 15)}</button></div>
+      <p class="note">A <span class="mono">.zip</span> from Export bundle (creds files, optional projects_state.json and cf_tokens.json) or a single JSON file.</p>
+      <label class="check"><input type="checkbox" id="importReplace"> replace existing files with the same name</label>
+      <div class="page-actions" style="margin-top:12px">
+        <button class="btn btn--go" id="btnImportPick">${icon('upload', 14)} Choose file…</button>
+      </div>
+      <div id="importResult" style="margin-top:10px"></div>
+    </div>
+  </div>`);
+  document.body.appendChild(m);
+  m.addEventListener('click', (e) => { if (e.target === m) m.remove(); });
+  m.querySelector('[data-close]')!.addEventListener('click', () => m.remove());
+  const btn = m.querySelector('#btnImportPick') as HTMLButtonElement;
+  const out = m.querySelector('#importResult') as HTMLElement;
+  btn.addEventListener('click', async () => {
+    const replace = (m.querySelector('#importReplace') as HTMLInputElement).checked;
+    setBusy(btn, true);
+    out.innerHTML = `<p class="busyline"><i></i>Opening file…</p>`;
+    try {
+      const res = await api.importCredsFile(replace);
+      if (res.error === 'cancelled') {
+        out.innerHTML = '';
+      } else if (res.error) {
+        out.innerHTML = `<p class="note note--err">${esc(res.error)}</p>`;
+      } else {
+        const errs = (res.errors || []).map((x) => `<div class="small dim">${esc(x)}</div>`).join('');
+        out.innerHTML = `<p class="note ${res.added || res.relays || res.tokens ? 'note--ok' : 'note--warn'}">
+          Accounts added <b>${res.added}</b> · skipped <b>${res.skipped}</b> · failed <b>${res.failed}</b>
+          ${res.relays ? `<br>Relays <b>${res.relays}</b>` : ''}${res.tokens ? `<br>Cloudflare tokens <b>${res.tokens}</b>` : ''}</p>${errs}`;
+        if (res.added || res.relays) {
+          toast(`Imported ${res.added} accounts${res.relays ? `, ${res.relays} relays` : ''}`, 'ok');
+          await refreshAccounts();
+        }
+      }
+    } catch (e) {
+      out.innerHTML = `<p class="note note--err">${esc(String(e))}</p>`;
+    }
+    setBusy(btn, false);
   });
 }
 

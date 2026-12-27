@@ -278,3 +278,20 @@ export interface HistoryEntry {
   tier?: string;
   note?: string;
 }
+
+export interface ImportCounts {
+  added: number;
+  skipped: number;
+  failed: number;
+  relays: number;
+  tokens: number;
+  dir: string;
+  errors: string[];
+  error?: string;
+}
+
+export interface ExportResult {
+  path?: string;
+  files: number;
+  error?: string;
+}

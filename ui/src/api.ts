@@ -2,7 +2,7 @@
 import type {
   AccountRow, AddKeysResult, AutoPatrolState, BindResult, BindResponse, ConnectNode, ConnectRequest,
   ConnectStatus, CountryInfo, CountryProviders, DeployOptions, DeployResultUI, ExportFormat,
-  HistoryEntry, PatrolResult, PoolStats, Relay, ScanResponse, TokenInfo, ValidateResult, Winner,
+  HistoryEntry, ImportCounts, ExportResult, PatrolResult, PoolStats, Relay, ScanResponse, TokenInfo, ValidateResult, Winner,
 } from './types';
 
 type WailsApp = Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -50,6 +50,11 @@ export const api = {
   autoPatrolStatus: () => call<AutoPatrolState>('AutoPatrolStatus'),
   history: (limit = 100) => call<HistoryEntry[]>('History', limit),
   dataDirs: () => call<{ creds?: string; registry?: string; history?: string }>('DataDirs'),
+  importCredsFile: (replace = false) => call<ImportCounts>('ImportCredsFile', replace),
+  importCredsData: (b64: string, replace = false) => call<ImportCounts>('ImportCredsData', b64, replace),
+  exportCreds: (withState = true, withTokens = true) =>
+    call<ExportResult>('ExportCreds', withState, withTokens),
+  openPath: (path: string) => call<string>('OpenPath', path),
   resetConnectStats: () => call<ConnectStatus>('ResetConnectStats'),
   openDataDir: () => call<string>('OpenDataDir'),
 };

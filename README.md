@@ -8,9 +8,10 @@
 </p>
 
 <p align="center">
-  <a href="#install"><img src="https://img.shields.io/badge/install-Windows%20installer-5eead4?style=flat-square" alt="Windows installer"></a>
-  <a href="#build-from-source"><img src="https://img.shields.io/badge/build-Go%20%2B%20Wails-5eead4?style=flat-square" alt="Build"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-5eead4?style=flat-square" alt="License"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-0b0d10?style=flat-square&logo=github&logoColor=5eead4&labelColor=0b0d10&color=5eead4" alt="Download latest release"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Windows%20installer-amd64%20%7C%20arm64-0b0d10?style=flat-square&labelColor=0b0d10&color=5eead4" alt="Windows installer"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Linux%20%7C%20macOS-portable-0b0d10?style=flat-square&labelColor=0b0d10&color=5eead4" alt="Linux and macOS"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-0b0d10?style=flat-square&labelColor=0b0d10&color=5eead4" alt="License"></a>
 </p>
 
 <p align="center">

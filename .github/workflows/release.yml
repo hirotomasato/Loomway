@@ -21,6 +21,10 @@ jobs:
             name: darwin-arm64
             platform: darwin/arm64
             tags: with_utls,with_gvisor,with_quic,with_wireguard,with_dhcp,with_clash_api
+          - os: macos-latest
+            name: darwin-universal
+            platform: darwin/universal
+            tags: with_utls,with_gvisor,with_quic,with_wireguard,with_dhcp,with_clash_api
           - os: windows-latest
             name: windows-amd64
             platform: windows/amd64
@@ -74,6 +78,13 @@ jobs:
           mkdir -p dist
           cp build/bin/* dist/ 2>/dev/null || true
           ls -la dist
+
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          for f in *; do [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS.txt || true; done
+          cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:

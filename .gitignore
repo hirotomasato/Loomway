@@ -1,0 +1,27 @@
+# secrets and local state
+.ur/
+.loomway/
+creds*.json
+cf_tokens.json
+projects_state.json
+.env
+.env.*
+
+# builds and deps
+node_modules/
+dist/
+build/bin/
+
+# generated bindings (wails generate / wails build / wails dev)
+frontend/wailsjs/
+ui/wailsjs/
+ui/package.json.md5
+
+# wails embed dir (keep the placeholder)
+frontend/dist/*
+!frontend/dist/.gitkeep
+
+# os / editor
+.DS_Store
+Thumbs.db
+*.log

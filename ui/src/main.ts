@@ -550,9 +550,9 @@ function attemptsTable(list: Attempt[]): string {
   return `<div>${list.map((a, i) => `
     <div class="attempt-row">
       <span class="attempt-idx">${i + 1}</span>
-      <span class="attempt-dot attempt-dot--${esc(a.verdict)}"></span>
+      <span class="attempt-dot attempt-dot--${a.skip ? 'skip' : esc(a.verdict)}"></span>
       <span class="attempt-ip">${esc(a.exit_ip || '-')}</span>
-      <span class="attempt-verdict">${esc(a.verdict)}${a.isp ? ' · ' + esc(a.isp) : ''}${a.ippure != null ? ' · ip ' + a.ippure : ''}${a.used_ip ? ' · used' : ''}</span>
+      <span class="attempt-verdict">${esc(a.verdict)}${a.isp ? ' · ' + esc(a.isp) : ''}${a.ippure != null ? ' · ip ' + a.ippure : ''}${a.skip ? ` · <span class="attempt-skip">${esc(a.skip)}</span>` : ''}</span>
       ${a.tier ? `<span class="attempt-tier">${esc(a.tier)}</span>` : ''}
     </div>`).join('')}</div>`;
 }

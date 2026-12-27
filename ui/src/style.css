@@ -563,3 +563,6 @@ textarea { padding: 10px 11px; min-height: 140px; resize: vertical; line-height:
 }
 .action-chip .spin { width: 11px; height: 11px; border-width: 1.7px; }
 .action-chip:empty { display: none; }
+
+.attempt-dot--skip { background: var(--warn); }
+.attempt-skip { color: var(--warn); }

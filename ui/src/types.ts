@@ -143,6 +143,7 @@ export interface Attempt {
   ippure?: number;
   scamalytics?: number;
   used_ip?: boolean;
+  skip?: string;
 }
 
 export interface BindResponse {

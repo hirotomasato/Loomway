@@ -271,9 +271,30 @@ var usCities = []string{
 	"Sacramento", "Tucson",
 }
 
+// checkStatus turns an URnetwork HTTP error into a readable error.
+func checkStatus(status int, m map[string]any) error {
+	if status < 400 {
+		return nil
+	}
+	if status == 401 || status == 403 {
+		return fmt.Errorf("URnetwork key rejected (HTTP %d)", status)
+	}
+	msg, _ := m["error"].(string)
+	if msg == "" {
+		msg, _ = m["message"].(string)
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("URnetwork returned HTTP %d", status)
+	}
+	return fmt.Errorf("URnetwork: %s", msg)
+}
+
 func locate(token, query string) ([]Location, error) {
-	m, _, err := apiCall("POST", "/network/find-provider-locations", map[string]any{"query": query}, token)
+	m, status, err := apiCall("POST", "/network/find-provider-locations", map[string]any{"query": query}, token)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkStatus(status, m); err != nil {
 		return nil, err
 	}
 	raw, _ := m["locations"].([]any)
@@ -308,8 +329,11 @@ func providersAt(token, locationID string, seen map[string]bool, rounds int) ([]
 			sort.Strings(ex)
 			body["exclude_client_ids"] = ex
 		}
-		m, _, err := apiCall("POST", "/network/find-providers2", body, token)
+		m, status, err := apiCall("POST", "/network/find-providers2", body, token)
 		if err != nil {
+			return nil, err
+		}
+		if err := checkStatus(status, m); err != nil {
 			return nil, err
 		}
 		raw, _ := m["providers"].([]any)
@@ -386,9 +410,13 @@ func Enumerate(credsPath, country, city string) (*CountryProviders, error) {
 		}
 		provs = append(provs, p...)
 	} else if country == "US" {
+		var firstErr error
 		for _, cty := range usCities {
 			all, err := locate(token, cty)
 			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			var best *Location
@@ -405,6 +433,9 @@ func Enumerate(credsPath, country, city string) (*CountryProviders, error) {
 			}
 			got, err := providersAt(token, best.LocationID, seen, 2)
 			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			for i := range got {
@@ -412,6 +443,9 @@ func Enumerate(credsPath, country, city string) (*CountryProviders, error) {
 			}
 			provs = append(provs, got...)
 			locs = append(locs, *best)
+		}
+		if len(provs) == 0 && firstErr != nil {
+			return nil, firstErr
 		}
 	} else {
 		all, err := locate(token, country)
@@ -1086,6 +1120,7 @@ type Attempt struct {
 	IPPure     *int   `json:"ippure,omitempty"`
 	Scam       *int   `json:"scamalytics,omitempty"`
 	UsedIP     bool   `json:"used_ip,omitempty"`
+	Skip       string `json:"skip,omitempty"`
 }
 
 // BindDetailed pins providers one by one and records every attempt for the UI.
@@ -1131,6 +1166,10 @@ func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
 		}
 		if screen.ExitIP != "" && usedIPs[screen.ExitIP] {
 			att.UsedIP = true
+			att.Skip = "exit IP already in use"
+		}
+		if screen.Verdict == "pass" && !att.UsedIP && screen.IPPure != nil && screen.IPPure.FraudScore != nil && *screen.IPPure.FraudScore > 35 {
+			att.Skip = "IPPure > 35"
 		}
 		attempts = append(attempts, att)
 		if screen.Verdict != "pass" || screen.ExitIP == "" || usedIPs[screen.ExitIP] {
@@ -1158,7 +1197,36 @@ func BindDetailed(credsPath, country string) (*BindResult, []Attempt, error) {
 		AppendHistory(HistoryEntry{Account: strings.TrimPrefix(strings.TrimSuffix(filepath.Base(credsPath), ".json"), "creds-"), Kind: "bind", Status: "PASS", ExitIP: screen.ExitIP, Tier: tier})
 		return &BindResult{OK: true, Winner: w, Tried: tried}, attempts, nil
 	}
-	return &BindResult{Error: fmt.Sprintf("no qualifying provider after %d tries", tried), Tried: tried}, attempts, nil
+	msg := fmt.Sprintf("no qualifying provider after %d tries", tried)
+	if tried > 0 {
+		fail := 0
+		skips := map[string]int{}
+		gates := 0
+		for _, a := range attempts {
+			switch {
+			case a.Skip != "":
+				skips[a.Skip]++
+			case a.Verdict == "pass":
+				gates++
+			default:
+				fail++
+			}
+		}
+		if len(skips) > 0 || gates > 0 || fail > 0 {
+			parts := []string{}
+			if fail > 0 {
+				parts = append(parts, fmt.Sprintf("%d failed a gate", fail))
+			}
+			for k, n := range skips {
+				parts = append(parts, fmt.Sprintf("%d skipped (%s)", n, k))
+			}
+			if gates > 0 {
+				parts = append(parts, fmt.Sprintf("%d passed gates", gates))
+			}
+			msg += ": " + strings.Join(parts, ", ")
+		}
+	}
+	return &BindResult{Error: msg, Tried: tried}, attempts, nil
 }
 
 // ---------- history (persistent, ~/.loomway/history.jsonl) ----------

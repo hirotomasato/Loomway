@@ -1,6 +1,9 @@
 package ur
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTierRank(t *testing.T) {
 	s := func(v int) *int { return &v }
@@ -74,5 +77,17 @@ func TestCredsRoundTrip(t *testing.T) {
 	}
 	if got.Token() != "urn_x" {
 		t.Fatal("token should round-trip")
+	}
+}
+
+func TestCheckStatus(t *testing.T) {
+	if err := checkStatus(200, map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkStatus(401, map[string]any{}); err == nil || !strings.Contains(err.Error(), "rejected") {
+		t.Fatalf("401 should be a rejected-key error, got %v", err)
+	}
+	if err := checkStatus(502, map[string]any{"error": "boom"}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("502 should carry the message, got %v", err)
 	}
 }

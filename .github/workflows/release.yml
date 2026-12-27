@@ -18,10 +18,6 @@ jobs:
             platform: linux/amd64
             tags: webkit2_41,with_utls,with_gvisor,with_quic,with_wireguard,with_dhcp,with_clash_api
           - os: macos-latest
-            name: darwin-arm64
-            platform: darwin/arm64
-            tags: with_utls,with_gvisor,with_quic,with_wireguard,with_dhcp,with_clash_api
-          - os: macos-latest
             name: darwin-universal
             platform: darwin/universal
             tags: with_utls,with_gvisor,with_quic,with_wireguard,with_dhcp,with_clash_api
@@ -76,14 +72,29 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp build/bin/* dist/ 2>/dev/null || true
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            # Wails produces an .app bundle: zip it so the release asset is one file
+            cd build/bin
+            for app in *.app; do
+              [ -d "$app" ] || continue
+              zip -qry "../../dist/${app%.app}-universal.zip" "$app"
+            done
+            cd ../..
+          else
+            cp -R build/bin/* dist/ 2>/dev/null || true
+          fi
           ls -la dist
 
       - name: Checksums
         shell: bash
         run: |
           cd dist
-          for f in *; do [ -f "$f" ] && sha256sum "$f" >> SHA256SUMS.txt || true; done
+          : > SHA256SUMS.txt
+          for f in *; do
+            [ -f "$f" ] || continue
+            if [ "$f" = "SHA256SUMS.txt" ]; then continue; fi
+            sha256sum "$f" >> SHA256SUMS.txt
+          done
           cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4

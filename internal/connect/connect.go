@@ -215,17 +215,19 @@ func buildDNS(tunnelMode, dnsMode string) map[string]any {
 
 // buildRouteRules returns the route rules for the mode.
 func buildRouteRules(mode string) []map[string]any {
-	rules := []map[string]any{
-		{"ip_is_private": true, "outbound": "direct"},
-	}
+	rules := []map[string]any{}
 	if mode == "tun" {
-		// Apps on the OS talk DNS to the local resolver: hijack it into sing-box's
-		// DNS module (which uses the selected resolver) instead of letting it leak.
-		rules = append(rules, map[string]any{
-			"protocol": []string{"dns"},
-			"action":   "hijack-dns",
-		})
+		// Windows points the TUN adapter's DNS server at the interface itself, so
+		// the OS resolver sends DNS packets into the tun. Sniff first (the
+		// protocol item only matches after the sniff action) and hijack those
+		// packets into sing-box's DNS module. Private networks (the LAN resolver,
+		// the relay's own resolution) are matched only after the DNS rule.
+		rules = append(rules,
+			map[string]any{"action": "sniff"},
+			map[string]any{"protocol": []string{"dns"}, "action": "hijack-dns"},
+		)
 	}
+	rules = append(rules, map[string]any{"ip_is_private": true, "outbound": "direct"})
 	return rules
 }
 

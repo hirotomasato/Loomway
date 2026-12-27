@@ -109,3 +109,43 @@ func TestProbeEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRouteRuleOrder(t *testing.T) {
+	for _, mode := range []string{"tun", "mixed"} {
+		b, err := BuildConfigJSON(Request{Host: "h.example", UUID: "u", Mode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg map[string]any
+		_ = json.Unmarshal(b, &cfg)
+		rules := cfg["route"].(map[string]any)["rules"].([]any)
+		actionIdx, hijackIdx, privateIdx := -1, -1, -1
+		for i, r := range rules {
+			m := r.(map[string]any)
+			if m["action"] == "sniff" {
+				actionIdx = i
+			}
+			if m["action"] == "hijack-dns" {
+				hijackIdx = i
+			}
+			if m["ip_is_private"] == true {
+				privateIdx = i
+			}
+		}
+		if mode == "tun" {
+			if actionIdx < 0 || hijackIdx < 0 || privateIdx < 0 {
+				t.Fatalf("tun rules incomplete: %v", rules)
+			}
+			if !(actionIdx < hijackIdx && hijackIdx < privateIdx) {
+				t.Fatalf("tun rule order wrong: sniff=%d hijack=%d private=%d", actionIdx, hijackIdx, privateIdx)
+			}
+		} else {
+			if hijackIdx >= 0 || actionIdx >= 0 {
+				t.Fatalf("mixed mode must not sniff/hijack: %v", rules)
+			}
+			if privateIdx != 0 {
+				t.Fatalf("mixed rules wrong: %v", rules)
+			}
+		}
+	}
+}
